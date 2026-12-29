@@ -12,7 +12,7 @@
 [![Discord](https://img.shields.io/badge/chat-on%20discord-7289da.svg)](https://discord.gg/pgwwzevfNS)
 
 
-本版要求 Debian 13。客户端管理面板使用发行版 PHP 8.4；两端使用固定官方 Pi-hole 6，标准服务端不依赖 PHP。
+系统要求 Debian 13，客户端管理面板使用发行版 PHP 8.4，两端 Pi-hole 6，服务端不依赖 PHP。
 
 客户端新增 26 项服务分流，覆盖流媒体、AI、PlayStation、Xbox、Nintendo、Steam 与 Epic；支持默认/直连/指定节点，游戏主机还可按固定 IPv4 配置。GeoIP、GeoSite、中国路由和广告规则每日 04:00 更新，校验或应用失败保留上次验证配置。
 ## Debian 13 服务端（amd64 / arm64）
@@ -21,9 +21,9 @@ apt install -y curl
 bash <(curl -fsSL https://raw.githubusercontent.com/XDcooler/mygwd/main/server)
 ```
 
-服务端也支持明确的 Bash 命令：`bash server --install example.com`、`bash server --update`、
+服务端支持明 Bash 命令：`bash server --install example.com`、`bash server --update`、
 `bash server --kernel-check`、`bash server --update-kernel`、`bash server --enable-bbr`。
-内核更新安装匹配的 Debian 内核元包，保留旧内核并提示手动重启；开启 BBR 是独立操作。
+内核更新安装匹配的 Debian 内核包，保留旧内核并提示手动重启；可以单独开启 BBR。
 服务端 SSH 菜单 2 为启用当前内核 BBR；菜单 3 安装官方 XanMod LTS、配置 BBR 并在启动校验后自动重启（仅 amd64、标准 GRUB），与客户端共用安装器。Debian 官方内核更新继续使用 `--update-kernel`。
 下载方式、域名证书要求和验证范围见 [服务端 Bash 安装与内核更新](docs/server-install-kernel.md)。
 
