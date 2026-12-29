@@ -28,6 +28,7 @@
   <script src="vendor/jquery/jquery.min.js"></script>
   <script src="js/panel.js"></script>
   <script src="js/node-switch.js"></script>
+  <script src="js/apple-direct.js"></script>
   <script src="vendor/bootstrap/js/bootstrap.bundle.min.js"></script>
 
   <!-- Core plugin JavaScript-->
@@ -459,15 +460,17 @@ EOT;
             DNS
           <span class="float-right mt-n1 mb-n2">
               <div class="btn-group">
-                <button id="buttonOffAPPLE" type="button" class="btn btn-outline-secondary btn-sm mt-1" style="border-radius: 0px;">
+<?php $appleDirect = ($de_GWDconf->dns->APPLEdir ?? '') === 'on'; ?>
+                <button id="buttonOffAPPLE" type="button" aria-pressed="<?php echo $appleDirect ? 'false' : 'true'; ?>" class="btn btn-<?php echo $appleDirect ? 'outline-secondary' : 'success'; ?> btn-sm mt-1" style="border-radius: 0px;">
                   <span id="buttonOffAPPLEloading"></span>
                   <span>关闭</span>
                 </button>
-                <button id="buttonOnAPPLE" type="button" class="btn btn-<?php $apple = ((gwdRuntime('v2dns') !== '') ? gwdRuntime('v2dns') : ''); if(strpos("$apple",'geosite:apple') !== false) echo 'success'; else echo 'outline-secondary'; ?> btn-sm mt-1" style="border-radius: 0px;">
+                <button id="buttonOnAPPLE" type="button" aria-pressed="<?php echo $appleDirect ? 'true' : 'false'; ?>" class="btn btn-<?php echo $appleDirect ? 'success' : 'outline-secondary'; ?> btn-sm mt-1" style="border-radius: 0px;">
                   <span id="buttonOnAPPLEloading"></span>
                   <span>Apple直连</span>
                 </button>
               </div>
+              <span id="appleDirectStatus" class="sr-only" role="status" aria-live="polite"></span>
                 <button id="buttonclearDNS" type="button" class="btn btn-outline-secondary btn-sm mt-1" style="border-radius: 0px;">
                   <span id="buttonclearDNSloading"></span>
                   <span>清理缓存</span>
@@ -898,22 +901,6 @@ hostsCustomize=$("#hostsCustomize").val()
 $.post("./act/saveDNS.php", {xDNSc:xDNSc, DoH1:doh1txt, DoH2:doh2txt, dnsChina:dnsChina, hostsCustomize:hostsCustomize}, function(result){
   $("#buttonSubmitDNSloading").removeClass()
   window.location.reload()
-})
-})
-
-$('#buttonOnAPPLE').click(function(){
-$("#buttonOnAPPLEloading").attr("class", "spinner-border spinner-border-sm")
-$.post('./act/onAPPLE.php', function(result){
-  $("#buttonOnAPPLEloading").removeClass()
-  $("#buttonOnAPPLE").attr("class", "btn btn-success btn-sm mt-1")
-})
-})
-
-$('#buttonOffAPPLE').click(function(){
-$("#buttonOffAPPLEloading").attr("class", "spinner-border spinner-border-sm")
-$.post('./act/offAPPLE.php', function(result){
-  $("#buttonOffAPPLEloading").removeClass()
-  $("#buttonOnAPPLE").attr("class", "btn btn-outline-secondary btn-sm mt-1")
 })
 })
 

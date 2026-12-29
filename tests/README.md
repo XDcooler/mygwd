@@ -9,6 +9,8 @@ python3 tests/test_rule_updates.py
 python3 tests/test_client_updates.py
 python3 tests/test_update_sources.py
 python3 tests/test_dns_settings.py
+python3 tests/test_apple_direct.py
+node tests/test_apple_direct_ui.js
 python3 tests/test_node_switch.py
 node tests/test_node_switch_ui.js
 python3 tests/test_server_installer.py
@@ -42,6 +44,9 @@ python3 tests/test_xanmod_install.py
 切换机制与验收方式见 [节点切换说明](../docs/node-switching.md)。
 
 `test_dns_settings.py` 检查旧仓库更新元数据迁移、DoH 保存、备份恢复及自定义命令拒绝；Linux 上还以临时目录和命令适配器验证同 IP 更改 DoH 端口/SNI 后 SmartDNS 重载、重复应用及重启失败传播，不修改宿主机 DNS。
+
+`test_apple_direct.py` 在私有目录验证 Apple DNS 开关往返、重复应用、DNS 项重排、旧错误位置清理、用户白名单保留、配置/重启失败恢复及部署互斥；所有服务命令均使用适配器。
+`test_apple_direct_ui.js` 验证同一按钮开启/关闭、独立关闭按钮、请求等待、失败重试及服务端确认状态；不会修改本机 DNS。
 
 功能与安装器回归应在隔离 Debian 13 ARM64 或 amd64 VM 中执行，使用系统 PHP 8.4：
 
