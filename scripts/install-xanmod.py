@@ -253,8 +253,14 @@ class XanModInstaller:
             self.path(BBR_MODULES).unlink(missing_ok=True)
 
     def prepare_boot(self, release):
-        self.atomic(self.path(GRUB_DEFAULTS), b'# Managed by mygwd XanMod installation.\n'
-                    b'GRUB_DEFAULT=0\nGRUB_SAVEDEFAULT=false\nGRUB_TIMEOUT_STYLE=menu\nGRUB_TIMEOUT=5\n')
+        # GRUB_DEFAULT=0 alone can boot a higher-numbered non-XanMod kernel.
+        # Debian's 10_linux uses the path as seen by the host, even on a separate /boot.
+        if not re.fullmatch(r'[0-9][A-Za-z0-9.+~_-]*xanmod[A-Za-z0-9.+~_-]*', release):
+            raise InstallError('Invalid XanMod release for GRUB.')
+        defaults_file = ('# Managed by mygwd XanMod installation.\n'
+                         f"GRUB_TOP_LEVEL='/boot/vmlinuz-{release}'\n"
+                         'GRUB_DEFAULT=0\nGRUB_SAVEDEFAULT=false\nGRUB_TIMEOUT_STYLE=menu\nGRUB_TIMEOUT=5\n')
+        self.atomic(self.path(GRUB_DEFAULTS), defaults_file.encode())
         self.run(['update-grub'])
         self.run(['grub-script-check', str(self.path(GRUB_CONFIG))])
         config = self.path(GRUB_CONFIG).read_text()
@@ -269,7 +275,9 @@ class XanModInstaller:
         initrds = re.findall(r'^\s*initrd(?:efi|16)?\s+(.+)', entry, re.M)
         if len(kernels) != 1 or Path(kernels[0]).name != 'vmlinuz-'+release or not any(
                 Path(part).name == 'initrd.img-'+release for line in initrds for part in line.split()):
-            raise InstallError('The default GRUB entry does not boot the installed XanMod kernel and initramfs.')
+            actual = Path(kernels[0]).name if len(kernels) == 1 else 'missing or ambiguous kernel'
+            raise InstallError(f'GRUB entry 0 has {actual}. Expected vmlinuz-{release} and initrd.img-{release}. '
+                               'Check GRUB_TOP_LEVEL and menu ordering. Reboot stopped.')
         self.run(['grub-editenv', str(self.path(GRUB_ENV)), 'unset', 'next_entry', 'prev_saved_entry'])
         environment = self.run(['grub-editenv', str(self.path(GRUB_ENV)), 'list'], capture=True)
         if re.search(r'^(?:next_entry|prev_saved_entry)=.+', environment, re.M):

@@ -10,6 +10,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import signal
 import subprocess
@@ -97,6 +98,14 @@ class XanModInstallTests(unittest.TestCase):
             default = 'saved' if self.boot_mode == 'saved' else '0'
             image = 'previous' if self.boot_mode == 'wrong_kernel' else RELEASE
             initrd = 'previous' if self.boot_mode == 'wrong_initrd' else RELEASE
+            if self.boot_mode in ('mixed', 'ignored_top_level'):
+                images = ['7.3.11-zabbly+', RELEASE, '6.12.122+deb13-amd64']
+                prefs = dict(item.split('=', 1) for item in shlex.split(
+                    self.installer.path(module.GRUB_DEFAULTS).read_text(), comments=True))
+                preferred = prefs.get('GRUB_TOP_LEVEL', '')
+                if self.boot_mode == 'mixed' and preferred in ['/boot/vmlinuz-'+v for v in images]:
+                    images.insert(0, preferred.removeprefix('/boot/vmlinuz-'))
+                image = initrd = images[0]
             config = 'set default="'+default+'"\n'
             if self.boot_mode == 'submenu': config += "submenu 'unexpected' {\n}\n"
             config += "menuentry 'Debian GNU/Linux' {\n linux /boot/vmlinuz-"+image+' root=fixture\n'
@@ -267,6 +276,28 @@ class XanModInstallTests(unittest.TestCase):
             self.image, self.header = image, header
             with self.assertRaises(module.InstallError): self.installer.install_and_reboot()
             self.assert_restored_without_reboot()
+
+    def test_xanmod_precedes_higher_version_zabbly_without_removing_it(self):
+        other = self.put('/boot/vmlinuz-7.3.11-zabbly+', 'other kernel')
+        self.boot_mode = 'mixed'
+        self.installer.install_and_reboot()
+        self.assertIn('linux /boot/vmlinuz-'+RELEASE+' ', self.installer.path(module.GRUB_CONFIG).read_text())
+        self.assertEqual(other.read_text(), 'other kernel')
+        self.assertEqual(self.events.count(['systemctl', 'reboot']), 1)
+
+    def test_ignored_top_level_blocks_reboot_and_restores_previous_preference(self):
+        self.boot_mode = 'ignored_top_level'
+        old = self.put(module.GRUB_DEFAULTS, 'GRUB_DEFAULT=0\nGRUB_TOP_LEVEL=/boot/vmlinuz-previous\n')
+        self.before[module.GRUB_DEFAULTS] = old.read_bytes()
+        with self.assertRaisesRegex(module.InstallError, r'7\.3\.11-zabbly\+.*GRUB_TOP_LEVEL'):
+            self.installer.install_and_reboot()
+        self.assert_restored_without_reboot()
+
+    def test_invalid_release_cannot_write_shell_syntax_into_grub_defaults(self):
+        with self.assertRaises(module.InstallError):
+            self.installer.prepare_boot(RELEASE+"'\nGRUB_DEFAULT=1")
+        self.assertFalse(self.installer.path(module.GRUB_DEFAULTS).exists())
+        self.assertNotIn(['update-grub'], self.events)
 
     def test_grub_failure_and_wrong_boot_targets_restore_all_settings(self):
         for mode in ('wrong_kernel', 'wrong_initrd', 'saved', 'submenu'):
