@@ -29,6 +29,7 @@
   <script src="js/panel.js"></script>
   <script src="js/node-switch.js"></script>
   <script src="js/apple-direct.js"></script>
+  <script src="js/proxy-switch.js"></script>
   <script src="vendor/bootstrap/js/bootstrap.bundle.min.js"></script>
 
   <!-- Core plugin JavaScript-->
@@ -130,6 +131,7 @@
           <i class="fas fa-th-list"></i>
           <span>黑白名单</span></a>
       </li>
+      <li class="nav-item"><a class="nav-link" href="ipv6.php"><i class="fas fa-network-wired"></i><span>IPv6 调试</span></a></li>
       <li class="nav-item"><a class="nav-link" href="routing.php"><i class="fas fa-route"></i><span>服务分流</span></a></li>
       <li class="nav-item">
         <a class="nav-link" href="nodeMAN.php">
@@ -188,17 +190,18 @@
             <div class="card text-white bg-dark o-hidden h-100">
               <div class="card-body">
                 <div class="card-body-icon">
-                  <i class="fas fa-toggle-on"></i>
+                  <i id="proxyIcon" class="fas fa-question-circle"></i>
                 </div>
                 <div class="form-row align-items-center">
-                  <span>代理开关</span>
+                  <span id="proxyStatus" role="status" aria-live="polite">正在检查代理…</span>
                   <span id="buttonProxyLoading"></span>
+                  <a class="ml-2 small text-white" href="ipv6.php"><u>IPv6 调试</u></a>
                 </div>
               </div>
-              <a class="card-footer text-white clearfix small z-1">
-                <h6 id="buttonProxyRestart" class="float-left" style="margin-bottom: 0"><button class="btn btn-light" style="font-size:0.75rem;font-weight:600;line-height:0.35;border-radius:10rem;">重启代理</button></h6>
-                <h6 id="buttonProxyStop" class="float-right" style="margin-bottom: 0"><button class="btn btn-light" style="font-size:0.75rem;font-weight:600;line-height:0.35;border-radius:10rem;">关闭代理</button></h6>
-              </a>
+              <div class="card-footer text-white clearfix small z-1">
+                <button id="buttonProxyRestart" type="button" class="btn btn-light btn-sm rounded-pill float-left" disabled>重启代理</button>
+                <button id="buttonProxyStop" type="button" class="btn btn-light btn-sm rounded-pill float-right" disabled>关闭代理</button>
+              </div>
             </div>
           </div>
 
@@ -434,7 +437,7 @@ for( $i=0; $i<count(($de_GWDconf->v2node ?? [])); $i++){
   $nodeNUM = $i+1;
   $domain = ($de_GWDconf->v2node[$i]->domain ?? '');
   $name = ($de_GWDconf->v2node[$i]->name ?? '');
-  if ($checkNode == $i) $checkStatus = "btn-success"; else $checkStatus = "btn-outline-secondary";
+  $selected = $checkNode === (string) $i ? 'true' : 'false';
 print <<<EOT
                   <tr> 
                     <td class="align-middle">$nodeNUM</td>
@@ -442,7 +445,7 @@ print <<<EOT
                     <td class="align-middle"><span id="nodeshow${i}">${name}</span></td>
                     <td class="align-middle"><span id="ping${i}" class='text-success'></span></td>
                     <td class="align-middle"><span id="speed${i}" class='text-success'><a href="javascript:void(0)" class="text-success" onclick="buttonSpeed(this)"><i class="far fa-play-circle fa-lg"></i></a></span></td>
-                    <td class="align-middle"><button id="switch${i}" data-node-index="${i}" type="button" class="btn $checkStatus btn-sm" onclick="buttonSwitch(this)">切换</button></td>
+                    <td class="align-middle"><button id="switch${i}" data-node-index="${i}" type="button" data-selected="$selected" class="btn btn-outline-secondary btn-sm" onclick="buttonSwitch(this)">切换</button></td>
                   </tr>
 EOT;
 }
@@ -530,24 +533,11 @@ EOT;
                   </span>
                 </div>
                   <textarea id="dnsChina" class="form-control" aria-label="dnsChina" rows="6"><?php
-preg_match_all('/(?<=\bserver )\S+/is', $smartdnsConf, $dnsClist);
-if(($index = array_search('1.1.1.1',$dnsClist[0]))){
-unset($dnsClist[0][$index]);
-}
-if(($index = array_search('8.8.8.8',$dnsClist[0]))){
-unset($dnsClist[0][$index]);
-}
-if(($index = array_search('127.0.0.1:5330',$dnsClist[0]))){
-unset($dnsClist[0][$index]);
-}
-foreach($dnsClist[0] as $k => $v){
-  if ($v == end($dnsClist[0]))
-    echo $v;
-  else
-    echo "$v\n";
-}
+preg_match_all('/^[ \t]*server[ \t]+(\S+)[ \t]*$/mi', $smartdnsConf, $dnsClist);
+echo htmlspecialchars(implode("\n", $dnsClist[1]), ENT_QUOTES, 'UTF-8');
 ?></textarea>
                 </div>
+                <small class="form-text text-muted">每行一个国内 DNS，可混填 IPv4 和 IPv6。示例 223.5.5.5、2400:3200::1。请保留至少一个可用的 IPv4 上游。</small>
               </div>
 
               <div class="col-md-4">
@@ -667,29 +657,9 @@ foreach($dnsClist[0] as $k => $v){
   </div>
   <!-- /#wrapper -->
 <script>
-function checklink(){
-$.get('./act/testBaidu.php',function(data){
-var checklink1 = data
-if ( $.trim(checklink1) == "ONLINE" ) {
-$('#testBaidu').text("✓ 国内线路畅通")
-} else {
-$('#testBaidu').text("✗ 国内线路不通")
-}
-})
-
-$.get('./act/testGoogle.php',function(data){
-var checklink2 = data
-if ( $.trim(checklink2) == "ONLINE" ) {
-$('#testYoutue').text("✓ 国外线路畅通")
-} else {
-$('#testYoutue').text("✗ 国外线路不通")
-}
-})
-
 $.get('./act/serviceRoutes.php', function(data){
   if (data.rules && data.rules.updated_at_utc) $('#ruleUpdatedAt').text('更新于 ' + new Date(data.rules.updated_at_utc).toLocaleString('zh-CN'))
 })
-}
 
 function nodeDTswitch(nodeDTswitch){
 $("#buttonNodeDTloading").attr("class", "spinner-border spinner-border-sm")
@@ -773,20 +743,6 @@ markNametxt=$('#markName').val()
 $.post('./act/markThis.php', {markName:markNametxt}, function(result){window.location.reload()})
 })
 
-
-$('#buttonProxyRestart').click(function(){
-$("#buttonProxyLoading").attr("class", "spinner-border spinner-border-sm ml-2")
-$.post('./act/proxyRestart.php', function(result){
-  $("#buttonProxyLoading").removeClass()
-})
-})
-
-$('#buttonProxyStop').click(function(){
-$("#buttonProxyLoading").attr("class", "spinner-border spinner-border-sm ml-2")
-$.post('./act/proxyStop.php', function(result){
-  $("#buttonProxyLoading").removeClass()
-})
-})
 
 $.get('./act/uptime.php', function(data){$('#uptime').text(data)})
 
@@ -928,9 +884,6 @@ $.post('./act/offDHCP.php', function(result){
 })
 })
 
-setInterval(function() {
-checklink()
-}, 1800)
 
 })
 </script>

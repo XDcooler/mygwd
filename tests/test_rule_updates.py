@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import types
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import zipfile
 
 REPO = Path(__file__).resolve().parents[1]
@@ -32,8 +32,12 @@ def field(number, value):
     return encode_varint((number << 3) | 2) + encode_varint(len(value)) + value
 
 
-def geodata(names):
-    return b''.join(field(1, field(1, name.encode())) for name in names)
+def geodata(names, cn=b''):
+    return b''.join(field(1, field(1, name.encode()) + (cn if name == 'CN' else b'')) for name in names)
+
+
+def ipv6_entry(prefix=32, start='24003200'):
+    return field(2, field(1, bytes.fromhex(start + '00'*12)) + b'\x10' + encode_varint(prefix))
 
 
 class RuleUpdateTests(unittest.TestCase):
@@ -47,7 +51,7 @@ class RuleUpdateTests(unittest.TestCase):
         (self.destination/'manifest.json').write_bytes(b'previous manifest')
         self.previous = {p.name: p.read_bytes() for p in self.destination.iterdir()}
         self.payloads = {
-            'geoip.dat': geodata(['CN','PRIVATE']),
+            'geoip.dat': geodata(['CN','PRIVATE'], ipv6_entry()),
             'geosite.dat': geodata(['CN','PRIVATE','APPLE','APPLE-CN','NETFLIX','CATEGORY-ADS-ALL']),
             'chnroutes.txt': b'# source fixture\n1.1.8.0/24\n1.2.4.0/24\n1.1.8.0/24\n',
             'hosts': b'# fixture\n0.0.0.0 ads.example\n0.0.0.0 shared.example\n127.0.0.1 localhost.localdomain\n0.0.0.0 0.0.0.0\n',
@@ -143,6 +147,7 @@ class RuleUpdateTests(unittest.TestCase):
     def test_successful_snapshot_has_valid_hashes_and_deduplicated_rules(self):
         manifest = self.update()
         self.assertEqual(manifest['counts']['china_ipv4_routes'], 2)
+        self.assertEqual(manifest['counts']['china_ipv6_routes'], 1)
         self.assertEqual(manifest['counts']['advertising_domains'], 3)
         self.assertEqual((self.destination/'ads-domains.txt').read_text(), 'ads.example\ncn.example\nshared.example\n')
         self.assertEqual((self.destination/'chnrouteSET').read_text(),
@@ -150,6 +155,23 @@ class RuleUpdateTests(unittest.TestCase):
         for filename, metadata in manifest['files'].items():
             self.assertEqual(hashlib.sha256((self.destination/filename).read_bytes()).hexdigest(), metadata['sha256'])
         self.assertTrue(all(source['commit']=='a'*40 for source in manifest['sources'].values()))
+
+    def test_empty_invalid_or_nonpublic_ipv6_rejected_before_deployment(self):
+        for value in [b'', ipv6_entry(129), ipv6_entry(8), ipv6_entry(32,'fd000000'), ipv6_entry(19)]:
+            payload = geodata(['CN','PRIVATE'],value)
+            self.payloads['geoip.dat'] = payload
+            self.payloads['geoip.dat.sha256sum'] = (hashlib.sha256(payload).hexdigest() + '  geoip.dat').encode()
+            with self.assertRaises(ValueError):
+                self.update()
+            self.assert_previous_unchanged()
+
+    def test_ipv4_refresh_preserves_geodata_source_and_date(self):
+        original = self.update()
+        self.update(routes_only=True)
+        latest = self.update(routes_only=True)
+        self.assertEqual(latest['geodata_updated_at_utc'], original['updated_at_utc'])
+        self.assertEqual(latest['counts']['china_ipv6_routes'], 1)
+        self.assertEqual(latest['files']['geoip.dat'], original['files']['geoip.dat'])
 
     def test_routes_only_does_not_replace_geodata(self):
         manifest = self.update(routes_only=True)
@@ -177,6 +199,47 @@ class RuleUpdateTests(unittest.TestCase):
         self.assertEqual(private.read_text(), 'private previous configuration')
         self.assertEqual(private.stat().st_mode & 0o777, 0o640)
         self.assertEqual((installed/'vtrui/geosite.dat').read_bytes(), b'previous live categories')
+
+    def test_dual_rule_failure_restores_dns_geoip_and_rechecks_kernel(self):
+        installed = self.root/'installed'
+        installed.mkdir()
+        previous = installed/'chnrouteSET'
+        previous.write_text('old routes')
+        smart = installed/'smartdns.conf'
+        smart.write_text('previous DNS')
+        client = ({'address':{'udp':'on'}}, {'SMART':smart,'plan':Mock()}, {})
+        def apply(*args):
+            smart.write_text('bad DNS')
+        with patch.object(rules,'resolve_source',return_value='a'*40), \
+             patch.object(rules,'download',side_effect=self.fetch_fixture), \
+             patch.object(rules.shutil,'which',return_value='systemctl'), \
+             patch.object(rules.subprocess,'run',return_value=Mock(returncode=0)), \
+             patch.object(rules,'ipv6_client',return_value=client), \
+             patch.object(rules,'deploy_rules',side_effect=apply), \
+             patch.object(rules,'refresh_ipset'), \
+             patch.object(rules,'verify_ipv6',side_effect=[ValueError('coverage mismatch'),None]) as verify:
+            with self.assertRaisesRegex(ValueError,'coverage mismatch'):
+                rules.update_rules(self.destination,installed,self.root/'pihole')
+        self.assert_previous_unchanged()
+        client[1]['plan'].assert_called_once()
+        self.assertEqual(smart.read_text(),'previous DNS')
+        self.assertEqual(verify.call_count,2)
+        self.assertEqual(verify.call_args_list[0].kwargs,{'sync_dns':True})
+        self.assertEqual(verify.call_args_list[1].kwargs,{})
+
+    def test_ipv6_dns_refresh_requires_verified_firewall(self):
+        sync = Mock()
+        v6 = {'ready':Mock(return_value=True),'listeners':Mock(return_value=True),
+              'cn_networks':Mock(return_value=['new']),'live_china':Mock(return_value=['stale']),
+              'coverage':lambda data:data}
+        with patch.object(rules,'ipv6_client',return_value=({'address':{}},v6,{})), \
+             patch.object(rules.runpy,'run_path',return_value={'verify':sync}):
+            with self.assertRaisesRegex(ValueError,'coverage mismatch'):
+                rules.verify_ipv6(self.root,True)
+            sync.assert_not_called()
+            v6['live_china'].return_value=['new']
+            rules.verify_ipv6(self.root,True)
+            sync.assert_called_once()
 
     def test_overlapping_update_is_rejected_without_replacing_data(self):
         lock = os.open(self.root, os.O_RDONLY)
@@ -301,6 +364,7 @@ class PublishedRuleTests(unittest.TestCase):
             self.assertEqual(hashlib.sha256((directory/filename).read_bytes()).hexdigest(), metadata['sha256'])
         rules.verify_geodata(directory/'geoip.dat', directory/'geoip.dat.sha256sum', {'CN','PRIVATE'})
         rules.verify_geodata(directory/'geosite.dat', directory/'geosite.dat.sha256sum', {'CN','CATEGORY-ADS-ALL'})
+        self.assertEqual(rules.count_cn_ipv6(directory/'geoip.dat'),manifest['counts']['china_ipv6_routes'])
         self.assertEqual(len(rules.parse_routes((directory/'chnroutes.txt').read_text())),
                          manifest['counts']['china_ipv4_routes'])
         self.assertEqual(len(set((directory/'ads-domains.txt').read_text().splitlines())),

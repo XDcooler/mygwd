@@ -116,6 +116,35 @@ def verify_geodata(path, checksum_path, required):
         raise ValueError('Missing required geodata tags: ' + ','.join(sorted(required - tags)))
     return tags
 
+def count_cn_ipv6(path):
+    # This standalone updater also runs on servers without client helpers.
+    prefixes = set()
+    for field, wire, raw in fields(path.read_bytes()):
+        if (field, wire) != (1, 2):
+            continue
+        entries = list(fields(raw))
+        if not any(n == 1 and w == 2 and name.upper() == b'CN' for n,w,name in entries):
+            continue
+        for n, w, value in entries:
+            if (n, w) != (2, 2):
+                continue
+            entry = {key: data for key, _, data in fields(value)}
+            address, prefix = entry.get(1), entry.get(2)
+            if not isinstance(address, bytes) or len(address) not in (4, 16):
+                raise ValueError('Malformed CN network')
+            if len(address) == 4:
+                continue
+            if not isinstance(prefix, int) or not 12 <= prefix <= 128:
+                raise ValueError('Invalid IPv6 CN prefix')
+            net = ipaddress.IPv6Network((address, prefix))
+            if not net.subnet_of(ipaddress.IPv6Network('2000::/3')):
+                raise ValueError('Non-public CN IPv6 prefix')
+            prefixes.add(net)
+    if not 1 <= len(prefixes) <= 100000:
+        raise ValueError('Missing or oversized CN IPv6 data')
+    return len(prefixes)
+
+
 def parse_routes(text):
     networks = set()
     for line in text.splitlines():
@@ -187,6 +216,7 @@ def stage_rules(stage, routes_only=False):
             fetch('geodata', name, name)
             fetch('geodata', name + '.sha256sum', name + '.sha256sum')
             counts[name + '_tags'] = len(verify_geodata(stage/name, stage/(name+'.sha256sum'), required))
+        counts['china_ipv6_routes'] = count_cn_ipv6(stage/'geoip.dat')
         fetch('stevenblack', 'hosts', 'stevenblack.hosts')
         fetch('anti-ad', 'anti-ad-domains.txt', 'anti-ad.source')
         global_ads = parse_ads((stage/'stevenblack.hosts').read_text(), hosts=True)
@@ -258,6 +288,31 @@ def refresh_ipset(rules):
         subprocess.run(['ipset', 'swap', temporary, 'chnroute'], check=True)
     finally:
         subprocess.run(['ipset', 'destroy', temporary], check=False)
+
+def ipv6_client(root):
+    if not (root/'ui-ipv6').is_file() or not (root/'0conf').is_file():
+        return None
+    config = json.loads((root/'0conf').read_text())
+    if config.get('address', {}).get('ipv6Proxy') != 'on':
+        return None
+    return config, runpy.run_path(str(root/'ui-ipv6')), runpy.run_path(str(root/'service-routing.py'))
+
+
+def verify_ipv6(root, sync_dns=False):
+    client = ipv6_client(root)
+    if not client:
+        return
+    config, v6, compiler = client
+    mode = 'tcpudp' if config['address'].get('udp') == 'on' else 'tcp'
+    if not v6['ready'](Path('/run/mygwd6-state')) or not v6['listeners'](mode):
+        raise ValueError('IPv6 policy or listener missing after update')
+    expected = v6['cn_networks'](compiler, root/'vtrui/geoip.dat')
+    if v6['coverage'](expected) != v6['live_china']():
+        raise ValueError('IPv6 rule coverage mismatch')
+    if sync_dns:
+        health = runpy.run_path(str(root/'ipv6-health.py'))
+        health['verify'](root, compiler, v6)
+
 
 def deploy_rules(directory, root, pihole_directory, routes_only=False):
     atomic_copy(directory/'chnrouteSET', root/'chnrouteSET')
@@ -368,6 +423,18 @@ def update_rules(directory, root, pihole_directory, routes_only=False, data_only
             stage = Path(folder)
             # No existing file is replaced until every requested download has passed validation.
             manifest = stage_rules(stage, routes_only)
+            previous_path = directory/'manifest.json'
+            if routes_only and previous_path.is_file():
+                try:
+                    previous = json.loads(previous_path.read_text())
+                except ValueError:
+                    previous = {}
+                # A bootstrap-only IPv4 refresh must not erase or redate the IPv6 source.
+                if 'geodata' in previous.get('sources', {}):
+                    for field in ('sources', 'counts', 'files'):
+                        manifest[field] = {**previous[field], **manifest[field]}
+                    manifest['geodata_updated_at_utc'] = previous.get('geodata_updated_at_utc', previous['updated_at_utc'])
+                    (stage/'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
             directory.mkdir(parents=True, exist_ok=True)
             paths = {directory/path.name for path in stage.iterdir()}
             if not data_only:
@@ -377,25 +444,46 @@ def update_rules(directory, root, pihole_directory, routes_only=False, data_only
                     paths.add(Path('/etc/dnsmasq.d/90-de-gwd-services.conf'))
                 paths.update(root/component/name for component in ('v2dns', 'vtrui')
                              for name in ('geoip.dat', 'geosite.dat'))
-            snapshot = remember(paths)
             active_units = []
             if not data_only and shutil.which('systemctl'):
                 active_units = [unit for unit in ('v2dns', 'vtrui', 'vtrui1', 'iptables-proxy', 'pihole-FTL')
                                 if subprocess.run(['systemctl', 'is-active', '--quiet', unit], capture_output=True).returncode == 0]
+            dual = False
+            if not routes_only and 'iptables-proxy' in active_units:
+                client = ipv6_client(root)
+                if client:
+                    config, v6, compiler = client
+                    mode = 'tcpudp' if config['address'].get('udp') == 'on' else 'tcp'
+                    v6['plan'](root, compiler, config, mode, geoip=stage/'geoip.dat')
+                    paths.add(v6['SMART'])
+                    if root == Path('/opt/de_GWD'):
+                        paths.add(Path('/run/mygwd6-health.json'))
+                    dual = True
+            snapshot = remember(paths)
             try:
                 for path in sorted(stage.iterdir(), key=lambda item: item.name == 'manifest.json'):
                     atomic_copy(path, directory/path.name)
                 if not data_only:
                     deploy_rules(directory, root, pihole_directory, routes_only)
+                    if dual:
+                        verify_ipv6(root, sync_dns=True)
             except Exception:
                 restore(snapshot)
                 if not data_only and (root/'chnrouteSET').is_file():
                     try:
                         refresh_ipset(root/'chnrouteSET')
                         if shutil.which('systemctl'):
-                            for unit in active_units:
-                                subprocess.run(['systemctl', 'restart', unit], check=True, capture_output=True, timeout=90)
-                    except (OSError, subprocess.SubprocessError):
+                            failed = []
+                            for unit in (['smartdns'] if dual else []) + active_units:
+                                try:
+                                    subprocess.run(['systemctl', 'restart', unit], check=True, capture_output=True, timeout=90)
+                                except (OSError, subprocess.SubprocessError):
+                                    failed.append(unit)
+                            if failed:
+                                raise ValueError('Recovery failed for ' + ', '.join(failed))
+                            if dual:
+                                verify_ipv6(root)
+                    except (OSError, ValueError, subprocess.SubprocessError):
                         update_status(root, 'failed', recovery_failed=True, message='规则文件已恢复；服务恢复失败，需要检查服务。')
                         raise ValueError('Rules restored, but service recovery needs attention') from None
                 raise
@@ -407,7 +495,7 @@ def update_rules(directory, root, pihole_directory, routes_only=False, data_only
         os.close(lock)
 
 def main():
-    parser = argparse.ArgumentParser(description='Update verified GeoIP, GeoSite, China IPv4 routes and Pi-hole adlists.')
+    parser = argparse.ArgumentParser(description='Update verified GeoIP, GeoSite, China IPv4/IPv6 routes and Pi-hole adlists.')
     parser.add_argument('--directory', default='/opt/de_GWD/rules')
     parser.add_argument('--root', default='/opt/de_GWD')
     parser.add_argument('--pihole-directory', default='/etc/pihole')

@@ -28,7 +28,8 @@
     "stevenblack_domains": 73633,
     "anti_ad_domains": 110164,
     "advertising_domains": 178927,
-    "china_ipv4_routes": 3879
+    "china_ipv4_routes": 3879,
+    "china_ipv6_routes": 3483
   },
   "files": {
     "adlists.list": {

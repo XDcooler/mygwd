@@ -221,6 +221,9 @@
           </div>
           <div class="card-body">
 
+                <?php if (($de_GWDconf->address->ipv6Proxy ?? '') === 'on') { ?>
+                <p class="alert alert-warning">双栈已开启。更新后请在「IPv6 调试」核对节点出口和地址库状态。</p>
+                <?php } ?>
                 <p>官方更新在后台执行，关闭控制台或连接中断后仍会继续。Web 更新跳过 Debian 整体升级。失败后可查看阶段并重新准备官方更新。</p>
                 <p id="updateStatus" role="status" aria-live="polite">正在读取更新状态……</p>
                 <input id="updateAddr" type="hidden" value="127.0.0.1">

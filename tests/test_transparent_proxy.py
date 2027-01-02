@@ -34,7 +34,7 @@ elif name == 'id':
 elif name == 'systemctl':
     if args[:2] == ['is-active', '--quiet'] and os.environ.get('PROXY_TEST_INACTIVE'):
         status = 3
-    elif args[:1] == ['restart'] and os.environ.get('PROXY_TEST_RESTART_FAIL'):
+    elif args[0] in ('restart', 'try-restart') and os.environ.get('PROXY_TEST_RESTART_FAIL'):
         status = 1
 elif name == 'ss':
     if not os.environ.get('PROXY_TEST_NO_LISTENER'):
@@ -312,6 +312,13 @@ class TransparentProxyTests(unittest.TestCase):
         (self.root/'IPlistBSET').write_text('add listB 203.0.113.2\n')
         self.assertEqual(self.run_helper('ui-proxyRules', 'up', 'tcp').returncode, 0)
         self.assertEqual(self.state()['sets']['listB'], ['203.0.113.2'])
+
+    def test_udp_and_dns_settings_do_not_enable_stopped_proxy(self):
+        for name in ('ui-onUDP', 'ui-block53on', 'ui-block53off'):
+            result = self.run_helper(name, 'r', PROXY_TEST_INACTIVE='1')
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn(['systemctl', 'restart', 'iptables-proxy'], self.state()['commands'])
+        self.assertEqual(json.loads((self.root/'0conf').read_text())['address']['udp'], 'on')
 
     def test_udp_setting_is_saved_and_failed_restart_restores_config(self):
         result = self.run_helper('ui-onUDP')

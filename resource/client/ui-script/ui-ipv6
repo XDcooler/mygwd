@@ -1,0 +1,435 @@
+#!/usr/bin/env python3
+"""Opt-in dual-stack interception for the single-interface side gateway."""
+import argparse
+import copy
+import hashlib
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import subprocess
+import sys
+import time
+
+SMART = Path('/etc/smartdns/smartdns.conf')
+TABLE = 'mygwd6'
+MARK = '0x6d09'
+RULE = ['ip', '-6', 'rule', 'add', 'pref', '106', 'fwmark', MARK, 'lookup', '226']
+ROUTE = ['ip', '-6', 'route', 'add', 'local', 'default', 'dev', 'lo', 'table', '226']
+TAGS = {'gwd6-proxy': 9896, 'gwd6-cn': 9897}
+GUA = ipaddress.ip_network('2000::/3')
+ULA = ipaddress.ip_network('fc00::/7')
+
+
+def run(*args, data=None, check=True):
+    return subprocess.run(args, input=data, text=True, capture_output=True, check=check, timeout=90)
+
+
+def read(path):
+    return json.loads(path.read_text())
+
+
+def enabled(config):
+    return config.get('address', {}).get('ipv6Proxy') == 'on'
+
+
+def render(core, config):
+    """Preserve existing service, device and forwarding rules before the CN fallback."""
+    result = copy.deepcopy(core)
+    entries = result['inbounds']
+    entries[:] = [entry for entry in entries if entry.get('tag') not in TAGS]
+    rules = result['routing']['rules']
+    rules[:] = [rule for rule in rules if not set(rule.get('inboundTag', [])) & TAGS.keys()]
+    if not enabled(config):
+        return result
+    base, = [entry for entry in entries if entry.get('listen') == '127.0.0.1'
+             and entry.get('port') == 9896 and entry.get('protocol') == 'dokodemo-door']
+    if not base['settings']['followRedirect'] or base['streamSettings']['sockopt']['tproxy'] != 'tproxy':
+        raise ValueError('Missing transparent listener')
+    if not {'direct', 'default'} <= {out.get('tag') for out in result['outbounds']}:
+        raise ValueError('Missing direct or default outbound')
+    for out in result['outbounds']:
+        if out['protocol'] in ('freedom', 'vless') and out.get('streamSettings', {}).get('sockopt', {}).get('mark') != 255:
+            raise ValueError('Missing proxy escape mark')
+    for tag, port in TAGS.items():
+        entries.append(dict(copy.deepcopy(base), tag=tag, listen='::1', port=port))
+    # Xray sniffing may replace the destination IP with a hostname. Carry the
+    # original CN classification through the inbound tag even in that case.
+    # A LAN exemption needs a marked freedom socket on a non-forwarding
+    # side gateway. A simple firewall RETURN would drop those packets.
+    for key, target in [('listBlan', 'default'), ('listWlan', 'direct')]:
+        nets = [ipaddress.ip_network(item, strict=False) for item in config.get(key) or []]
+        sources = [str(net) for net in nets if net.version == 6]
+        if sources:
+            rules.append(dict(type='field', inboundTag=list(TAGS), source=sources, outboundTag=target))
+    for key, target in [('listB', 'default'), ('listW', 'direct')]:
+        domains = []
+        for name in config.get(key) or []:
+            if not re.fullmatch(r'[A-Za-z0-9_.-]+', name):
+                raise ValueError('Invalid domain list')
+            domains.append('domain:' + name)
+        if domains:
+            rules.append(dict(type='field', inboundTag=list(TAGS), domain=domains, outboundTag=target))
+    rules.append(dict(type='field', inboundTag=['gwd6-cn'], outboundTag='direct'))
+    return result
+
+
+def cn_networks(compiler, path):
+    if not path.is_file():
+        raise ValueError('Missing CN IPv6 data')
+    networks = set()
+    fields = compiler['fields']
+    for number, kind, raw in fields(path.read_bytes()):
+        if (number, kind) != (1, 2):
+            continue
+        entries = list(fields(raw))
+        if not any(n == 1 and w == 2 and value.lower() == b'cn' for n,w,value in entries):
+            continue
+        for n,w,value in entries:
+            if (n,w) != (2,2):
+                continue
+            entry = {k: val for k, _, val in fields(value)}
+            address, prefix = entry.get(1), entry.get(2)
+            if not isinstance(address, bytes) or len(address) not in (4,16):
+                raise ValueError('Malformed CN network')
+            if len(address) == 4:
+                continue
+            if not isinstance(prefix, int) or not 12 <= prefix <= 128:
+                raise ValueError('Invalid IPv6 CN prefix')
+            net = ipaddress.IPv6Network((ipaddress.IPv6Address(address), prefix))
+            if not net.subnet_of(GUA):
+                raise ValueError('Invalid IPv6 CN prefix')
+            networks.add(net)
+    if not 1 <= len(networks) <= 100000:
+        raise ValueError('Missing or oversized CN IPv6 data')
+    return sorted(networks)
+
+
+def coverage(networks):
+    return [(int(net.network_address), int(net.broadcast_address)) for net in
+            ipaddress.collapse_addresses(networks)]
+
+
+def live_china():
+    output = json.loads(run('nft', '-j', 'list', 'set', 'ip6', TABLE, 'china').stdout)
+    current, = [obj['set'] for obj in output['nftables'] if 'set' in obj and obj['set']['name']=='china']
+    networks = []
+    for elem in current.get('elem', []):
+        if isinstance(elem, str):
+            networks.append(ipaddress.IPv6Network(elem))
+        elif 'prefix' in elem:
+            prefix = elem['prefix']
+            networks.append(ipaddress.IPv6Network((prefix['addr'], prefix['len'])))
+        elif 'range' in elem:
+            first, last = map(ipaddress.IPv6Address, elem['range'])
+            networks.extend(ipaddress.summarize_address_range(first, last))
+        else:
+            raise ValueError('Unknown nftables interval')
+    return coverage(networks)
+
+
+def rule_info(root, compiler, active):
+    path = root/'vtrui/geoip.dat'
+    manifest = read(root/'rules/manifest.json')
+    source = manifest['sources']['geodata']
+    result = dict(updated=manifest.get('geodata_updated_at_utc',manifest['updated_at_utc']),
+                  source=source['repository'], commit=source['commit'][:12], synced=None)
+    if hashlib.sha256(path.read_bytes()).hexdigest() != manifest['files']['geoip.dat']['sha256']:
+        return dict(result, synced=False)
+    nets = cn_networks(compiler, path)
+    result['count'] = len(nets)
+    if active:
+        result['synced'] = coverage(nets) == live_china()
+    return result
+
+
+def network():
+    routes = json.loads(run('ip', '-j', '-6', 'route', 'show', 'default').stdout)
+    if not routes:
+        raise ValueError('No IPv6 default route')
+    dev = routes[0]['dev']
+    if not re.fullmatch(r'[A-Za-z0-9_.-]{1,15}', dev) or dev == 'lo':
+        raise ValueError('Invalid gateway interface')
+    lan = set()
+    for row in json.loads(run('ip', '-j', '-6', 'route', 'show', 'dev', dev).stdout):
+        if 'gateway' in row or row['dst'] == 'default':
+            continue
+        net = ipaddress.IPv6Network(row['dst'])
+        if net.prefixlen >= 32 and (net.subnet_of(GUA) or net.subnet_of(ULA)):
+            lan.add(net)
+    addresses = json.loads(run('ip', '-j', '-6', 'addr', 'show', 'dev', dev, 'scope', 'global').stdout)
+    usable = [ipaddress.IPv6Address(a['local']) for row in addresses for a in row['addr_info']
+              if a.get('family') == 'inet6' and not any(a.get(k) for k in ('tentative', 'dadfailed', 'deprecated'))]
+    if not any(net.subnet_of(GUA) and net.prefixlen < 128 and any(ip in net for ip in usable) for net in lan):
+        raise ValueError('No on-link public IPv6 LAN prefix')
+    return dev, sorted(lan)
+
+
+def ruleset(config, mode, dev, lan, china):
+    def members(items):
+        return ', '.join(map(str, items))
+    ports = [5310, 5311, 5320, 5321, 5330, 5350, 4711, 9896, 9897]
+    if config.get('FORWARD', {}).get('block53') == 'on':
+        ports.append(53)
+    protocols = '{ tcp, udp }' if mode == 'tcpudp' else 'tcp'
+    lines = [
+        f'add table ip6 {TABLE}', f'delete table ip6 {TABLE}', f'table ip6 {TABLE} {{',
+        'set china { type ipv6_addr; flags interval; auto-merge; elements = { ' + members(china) + ' } }',
+        'set lan { type ipv6_addr; flags interval; auto-merge; elements = { ' + members(lan) + ' } }',
+        'chain input { type filter hook input priority filter; policy accept;',
+        'iifname != "lo" meta l4proto { tcp, udp } th dport { ' + members(ports) + ' } fib daddr type local drop',
+        '}',
+        'chain output { type route hook output priority mangle; policy accept;',
+        'meta mark 255 return', 'ct direction reply return',
+        'ip6 daddr != 2000::/3 return', 'ip6 daddr @lan return', 'fib daddr type local return',
+        f'meta l4proto {protocols} meta mark set {MARK}', '}',
+        'chain pre { type filter hook prerouting priority mangle; policy accept;',
+        'meta mark 255 return', 'ct direction reply return',
+        'ip6 daddr != 2000::/3 return', 'ip6 daddr @lan return', 'fib daddr type local return',
+        f'iifname "lo" meta mark {MARK} jump dispatch',
+        f'iifname != "{dev}" return', 'ip6 saddr != @lan return',
+    ]
+    lines.extend(['jump dispatch', '}', 'chain dispatch {',
+                  f'ip6 daddr @china meta l4proto {protocols} counter tproxy to [::1]:9897 meta mark set {MARK} accept',
+                  'jump proxy', '}', 'chain proxy {',
+                  f'meta l4proto {protocols} counter tproxy to [::1]:9896 meta mark set {MARK} accept',
+                  '}', '}'])
+    return '\n'.join(lines) + '\n'
+
+
+def listeners(mode):
+    for proto in ['-lnt'] + (['-lnu'] if mode == 'tcpudp' else []):
+        listing = run('ss', '-H', '-6', proto).stdout.splitlines()
+        if not all(any(line.split()[3] == f'[::1]:{port}' for line in listing) for port in TAGS.values()):
+            return False
+    return True
+
+
+def plan(root, compiler, config, mode, geoip=None):
+    dev, lan = network()
+    china = cn_networks(compiler, geoip or root/'vtrui/geoip.dat')
+    data = ruleset(config, mode, dev, lan, china)
+    run('nft', '-c', '-f', '-', data=data)
+    return data
+
+
+def installed():
+    result = set()
+    if run('nft', 'list', 'table', 'ip6', TABLE, check=False).returncode == 0:
+        result.add('nft')
+    for row in json.loads(run('ip', '-j', '-6', 'rule').stdout):
+        if row.get('priority') == 106 and row.get('fwmark') == MARK and str(row.get('table')) == '226':
+            result.add('rule')
+    for row in json.loads(run('ip', '-j', '-6', 'route', 'show', 'table', 'all').stdout):
+        if (str(row.get('table')) == '226' and row.get('type') == 'local'
+                and row.get('dst') == 'default' and row.get('dev') == 'lo'):
+            result.add('route')
+    return result
+
+
+def ready(state):
+    return state.is_file() and installed() == {'rule', 'route', 'nft'}
+
+
+def remove(state):
+    if not state.exists():
+        return
+    # Only remove resources successfully acquired by this service.
+    owned = set(read(state)) & installed()
+    if 'nft' in owned:
+        run('nft', 'delete', 'table', 'ip6', TABLE)
+    for name, command in [('rule', RULE), ('route', ROUTE)]:
+        if name in owned:
+            run(*command[:3], 'del', *command[4:])
+    state.unlink()
+
+
+def install(state, data):
+    if ready(state):
+        run('nft', '-f', '-', data=data)
+        return
+    remove(state)
+    if run('nft', 'list', 'table', 'ip6', TABLE, check=False).returncode == 0:
+        raise ValueError('IPv6 proxy table already in use')
+    for row in json.loads(run('ip', '-j', '-6', 'rule').stdout):
+        if row.get('priority') == 106 or str(row.get('table')) == '226':
+            raise ValueError('IPv6 policy routing conflict')
+    if any(str(row.get('table')) == '226' for row in
+           json.loads(run('ip', '-j', '-6', 'route', 'show', 'table', 'all').stdout)):
+        raise ValueError('IPv6 route table already in use')
+    owned = []
+    try:
+        for name, command in [('route', ROUTE), ('rule', RULE), ('nft', ['nft', '-f', '-'])]:
+            run(*command, data=data if name == 'nft' else None)
+            owned.append(name)
+            state.write_text(json.dumps(owned))
+    except BaseException:
+        remove(state)
+        raise
+
+
+def aaaa_active(text):
+    return bool(re.search(r'(?mi)^[ \t]*force-AAAA-SOA[ \t]+no[ \t]*$', text))
+
+
+def smart_config(text, active, domains=()):
+    text = re.sub(r'(?ms)^# mygwd6 begin\n.*?^# mygwd6 end\n', '', text)
+    if '# mygwd6 begin' in text or '# mygwd6 end' in text:
+        raise ValueError('Invalid managed IPv6 DNS block')
+    if active and domains:
+        if not all(re.fullmatch(r'[A-Za-z0-9_.-]{1,253}', name) for name in domains):
+            raise ValueError('Invalid service domain')
+        block = '# mygwd6 begin\n' + ''.join('address /' + name + '/#6\n' for name in domains) + '# mygwd6 end\n'
+        text = block + text
+    updated, count = re.subn(r'(?mi)^[ \t]*force-AAAA-SOA[ \t]+(?:yes|no)[ \t]*$',
+                             'force-AAAA-SOA          ' + ('no' if active else 'yes'), text)
+    if count != 1:
+        raise ValueError('Expected exactly one SmartDNS AAAA switch')
+    return updated.encode()
+
+
+def restart(unit):
+    run('systemctl', 'restart', unit)
+    run('systemctl', 'is-active', '--quiet', unit)
+
+
+def change(root, compiler, active, state, smart=SMART):
+    core_path, saved = root/'vtrui/config.json', root/'0conf'
+    config = read(saved)
+    mode = 'tcpudp' if config['address'].get('udp') == 'on' else 'tcp'
+    if active:
+        plan(root, compiler, config, mode)
+    candidate = copy.deepcopy(config)
+    candidate['address']['ipv6Proxy'] = 'on' if active else 'off'
+    core = render(read(core_path), candidate)
+    compiler['validate_core'](root, core)
+    health = runpy.run_path(str(root/'ipv6-health.py')) if active and root == Path('/opt/de_GWD') else None
+    result, domains = health['evaluate'](root, compiler, core) if health else (None, [])
+    dns = smart_config(smart.read_text(), active and (not health or bool(result['ipv6'])), domains)
+    paths = [saved, core_path, smart]
+    network_file = Path('/etc/systemd/network/05-de-gwd-client.network')
+    if root == Path('/opt/de_GWD') and network_file.is_file():
+        paths.append(network_file)
+    if any(p.is_symlink() for p in paths):
+        raise ValueError('Refusing symlink configuration')
+    before = {p: p.read_bytes() for p in paths}
+    write = compiler['atomic_write']
+    for unit in ('vtrui', 'iptables-proxy', 'smartdns', 'v2dns', 'pihole-FTL'):
+        if active or unit != 'iptables-proxy':
+            run('systemctl', 'is-active', '--quiet', unit)
+    try:
+        if not active:
+            write(smart, dns)
+            restart('smartdns')
+        if network_file in before:
+            ra = 'yes' if active else 'no'
+            text, count = re.subn(r'(?m)^IPv6AcceptRA=(yes|no)$', 'IPv6AcceptRA=' + ra,
+                                  before[network_file].decode())
+            if count != 1:
+                raise ValueError('Invalid networkd RA configuration')
+            if '[IPv6AcceptRA]' not in text:
+                text += '\n[IPv6AcceptRA]\nUseDNS=no\nUseDomains=no\n'
+            write(network_file, text.encode())
+        write(core_path, (json.dumps(core, indent=2) + '\n').encode())
+        write(saved, (json.dumps(candidate, indent=2) + '\n').encode())
+        restart('vtrui')
+        if not compiler['proxy_ready'](candidate):
+            raise ValueError('Proxy listener unavailable')
+        restart('iptables-proxy')
+        if active:
+            if not ready(state):
+                raise ValueError('IPv6 rules not applied')
+            write(smart, dns)
+            restart('smartdns')
+        restart('v2dns')
+        restart('pihole-FTL')
+        if health:
+            health['remember'](compiler, result)
+    except BaseException:
+        failures = []
+        for path, content in before.items():
+            try:
+                write(path, content)
+            except OSError:
+                failures.append(path.name)
+        for unit in ('vtrui', 'iptables-proxy', 'smartdns', 'v2dns', 'pihole-FTL'):
+            try:
+                restart(unit)
+            except (OSError, subprocess.SubprocessError):
+                failures.append(unit)
+        if failures:
+            raise ValueError('Incomplete IPv6 rollback: ' + ', '.join(failures)) from None
+        raise ValueError('IPv6 change failed; previous configuration restored') from None
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('action', choices=['on', 'off', 'status', 'check', 'up', 'down', 'render', 'dns'])
+    parser.add_argument('mode', nargs='?', choices=['tcp', 'tcpudp'])
+    args = parser.parse_args()
+    if os.geteuid() != 0:
+        parser.error('Root required')
+    root = Path(__file__).resolve().parent
+    state = Path(os.environ.get('DE_GWD_RUN_DIRECTORY', '/run'))/'mygwd6-state'
+    if args.action == 'down':
+        remove(state)
+        return
+    compiler = runpy.run_path(str(root/'service-routing.py'))
+    if args.action in ('on', 'off'):
+        with compiler['deployment_lock'](root):
+            change(root, compiler, args.action == 'on', state)
+        print('IPv6 proxy ' + args.action)
+        return
+    config = read(root/'0conf')
+    mode = args.mode or ('tcpudp' if config['address'].get('udp') == 'on' else 'tcp')
+    if args.action == 'status':
+        print(json.dumps(dict(enabled=enabled(config), listeners=listeners(mode),
+                              rules=ready(state),
+                              aaaa=aaaa_active(SMART.read_text()))))
+        return
+    if args.action == 'render':
+        path = root/'vtrui/config.json'
+        core = render(read(path), config)
+        compiler['validate_core'](root, core)
+        compiler['atomic_write'](path, (json.dumps(core, indent=2) + '\n').encode())
+        return
+    if args.action == 'dns':
+        if enabled(config) and (not ready(state) or not listeners(mode)):
+            raise ValueError('IPv6 rules or listeners are missing')
+        if enabled(config):
+            health = runpy.run_path(str(root/'ipv6-health.py'))
+            health['verify'](root, compiler, globals())
+            return
+        compiler['atomic_write'](SMART, smart_config(SMART.read_text(), False))
+        restart('smartdns')
+        restart('v2dns')
+        restart('pihole-FTL')
+        return
+    # At boot the upstream router advertisement can arrive after IPv4.
+    if args.action == 'up':
+        for _ in range(15):
+            try:
+                network()
+                break
+            except ValueError:
+                time.sleep(1)
+    data = plan(root, compiler, config, mode)
+    for _ in range(50):
+        if listeners(mode):
+            break
+        time.sleep(.1)
+    else:
+        raise ValueError('IPv6 TCP/UDP loopback listeners are missing')
+    if args.action == 'up':
+        install(state, data)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except subprocess.CalledProcessError as error:
+        sys.exit('IPv6 operation failed: ' + ' '.join(error.cmd) + ' ' + (error.stderr or '')[:250])
+    except (ValueError, KeyError, OSError, subprocess.TimeoutExpired) as error:
+        sys.exit('IPv6 operation failed: ' + str(error))

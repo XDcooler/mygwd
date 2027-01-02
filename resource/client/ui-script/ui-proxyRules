@@ -56,6 +56,9 @@ cleanup() {
 }
 
 if [[ $operation == down ]]; then
+    if [[ -f $run_directory/mygwd6-state ]]; then
+        python3 "$root/ui-ipv6" down
+    fi
     cleanup
     exit
 fi
@@ -64,8 +67,8 @@ for command in ss systemctl jq python3; do
 done
 listener_ready() {
     systemctl is-active --quiet vtrui || return 1
-    [[ -n $(ss -H -lnt '( sport = :9896 )') ]] || return 1
-    [[ $mode == tcp ]] || [[ -n $(ss -H -lnu '( sport = :9896 )') ]]
+    [[ -n $(ss -H -4 -lnt '( sport = :9896 )') ]] || return 1
+    [[ $mode == tcp ]] || [[ -n $(ss -H -4 -lnu '( sport = :9896 )') ]]
 }
 # Type=simple becomes active before Xray has finished opening its listeners.
 for ((attempt=0; attempt<50; attempt++)); do
@@ -110,6 +113,13 @@ except (OSError, ValueError) as error:
 PY_PROXY_VALIDATE
 interface=$(ip -o route show default | awk '{for (i=1;i<=NF;i++) if ($i=="dev") {print $(i+1); exit}}')
 [[ -n $interface ]] || { echo 'No default network interface; transparent proxy rules were not changed.' >&2; exit 1; }
+dual=false
+if [[ -f $root/0conf ]] && [[ $(jq -r '.address.ipv6Proxy // "off"' "$root/0conf") == on ]]; then
+    dual=true
+    if [[ $operation == check || -f $run_directory/mygwd6-state ]]; then
+        python3 "$root/ui-ipv6" check "$mode"
+    fi
+fi
 [[ $operation != check ]] || exit 0
 
 rollback() {
@@ -193,4 +203,10 @@ done
 iptables -t filter -A INPUT -j DE_GWD_INPUT
 iptables -t mangle -A PREROUTING -j DE_GWD_PREROUTING
 iptables -t mangle -A OUTPUT -j DE_GWD_OUTPUT
+# Keep a completed IPv4 deployment if IPv6 is unavailable at boot.
 trap - EXIT
+if $dual; then
+    python3 "$root/ui-ipv6" up "$mode"
+elif [[ -f $run_directory/mygwd6-state ]]; then
+    python3 "$root/ui-ipv6" down
+fi

@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import signal
 import subprocess
 import sys
@@ -189,14 +190,14 @@ def normalize(policies, catalog, config):
             if not isinstance(address, str):
                 raise ValueError('Console addresses must be strings')
             ip = ipaddress.ip_address(address)
-            if ip.version != 4 or not any(ip in ipaddress.ip_network(net) for net in
-                    ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')):
-                raise ValueError('Console addresses must be private IPv4 addresses')
+            if '%' in address or not any(ip in ipaddress.ip_network(net) for net in
+                    ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', 'fc00::/7', '2000::/3')):
+                raise ValueError('Invalid IPv4 or IPv6 console address')
             if str(ip) in assigned:
                 raise ValueError('A console address can belong to only one service')
             assigned.add(str(ip))
         if devices:
-            value['devices'] = sorted(set(devices), key=ipaddress.ip_address)
+            value['devices'] = [str(ip) for ip in sorted(map(ipaddress.ip_address, devices), key=lambda ip: (ip.version, int(ip)))]
         result[service['id']] = value
     return result
 
@@ -337,9 +338,13 @@ def proxy_ready(config):
     for _ in range(50):
         if subprocess.run(['systemctl', 'is-active', '--quiet', 'vtrui'], capture_output=True,
                           timeout=5).returncode == 0:
-            if all(subprocess.run(['ss', '-H', '-lnt' if protocol == 'tcp' else '-lnu',
-                                   '( sport = :9896 )'], capture_output=True, timeout=5).stdout.strip()
-                   for protocol in transports):
+            sockets = [('-4', '127.0.0.1:9896')]
+            if config.get('address', {}).get('ipv6Proxy') == 'on':
+                sockets += [('-6', '[::1]:9896'), ('-6', '[::1]:9897')]
+            if all(address.encode() in subprocess.run(
+                    ['ss', '-H', family, '-lnt' if protocol == 'tcp' else '-lnu'],
+                    capture_output=True, timeout=5).stdout.split()
+                   for family, address in sockets for protocol in transports):
                 return True
         time.sleep(0.1)
     return False
@@ -397,6 +402,12 @@ def switch_node(root, config, index):
         if repaired:
             updated['serviceRouting']['policies'] = recovered
     validate_core(root, candidate)
+    health = None
+    if (root == Path('/opt/de_GWD') and updated['address'].get('ipv6Proxy') == 'on' and
+            subprocess.run(['systemctl', 'is-active', '--quiet', 'iptables-proxy'], timeout=5).returncode == 0):
+        health = runpy.run_path(str(root/'ipv6-health.py'))
+        v6 = runpy.run_path(str(root/'ui-ipv6'))
+        report, domains = health['evaluate'](root, globals(), candidate)
     originals = {path: path.read_bytes() for path in (core_file, config_file)}
     was_active = subprocess.run(['systemctl', 'is-active', '--quiet', 'vtrui'],
                                 capture_output=True, timeout=5).returncode == 0
@@ -406,6 +417,12 @@ def switch_node(root, config, index):
         subprocess.run(['systemctl', 'restart', 'vtrui'], check=True, capture_output=True, timeout=90)
         if not proxy_ready(updated):
             raise ValueError('Proxy listener did not become ready')
+        if health:
+            health['dns_mode'](bool(report['ipv6']) and v6['ready'](health['STATE']), globals(), v6, domains=domains)
+            try:
+                health['remember'](globals(), report)
+            except OSError:
+                pass  # The diagnostic cache is not part of the switch transaction.
     except BaseException:
         recovered = True
         for path, data in originals.items():
@@ -435,7 +452,7 @@ def apply(root, catalog, config, policies, restart=True):
     updated.setdefault('v2nodeDIV', {}).setdefault('nodeNF', {})['display'] = 'off'
     changes = {core_file: json.dumps(core, indent=2).encode() + b'\n',
                root/'0conf': json.dumps(updated, indent=2).encode() + b'\n',
-               root/'IPconsoleSET': ''.join('add gwdConsole ' + ip + '\n' for ip in sorted(devices)).encode(),
+               root/'IPconsoleSET': ''.join('add gwdConsole ' + ip + '\n' for ip in sorted(devices) if ':' not in ip).encode(),
                root/'IPserviceSET': ''.join('add gwdService ' + ip + '\n' for ip in sorted(networks)).encode(),
                dns_file: ''.join('ipset=/' + domain + '/gwdService\n' for domain in sorted(domains)).encode()}
     backups = {path: (path.read_bytes() if path.exists() else None) for path in changes}

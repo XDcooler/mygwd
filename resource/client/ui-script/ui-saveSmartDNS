@@ -123,8 +123,9 @@ if [[ -z $(jq -r '.dns.china' /opt/de_GWD/0conf 2>/dev/null | grep -v '^null$') 
 fi
 
 echo >>/etc/smartdns/smartdns.conf
-for dnsChina in $(jq -r '.dns.china' /opt/de_GWD/0conf 2>/dev/null | grep -v '^null$'); do
-    echo "server $dnsChina" >>/etc/smartdns/smartdns.conf
+read -r -a domesticServers <<<"$(jq -r '.dns.china' /opt/de_GWD/0conf)"
+for dnsChina in "${domesticServers[@]}"; do
+    printf 'server %s\n' "$dnsChina" >>/etc/smartdns/smartdns.conf
 done
 
 [[ -n $xDNSc ]] && echo "server 127.0.0.1:5330 -exclude-default-group -group xDNS" >>/etc/smartdns/smartdns.conf

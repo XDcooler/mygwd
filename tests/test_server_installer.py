@@ -157,6 +157,14 @@ qrencode() { printf '%s\\0' "$@" >"$QR_ARGUMENTS"; return "${QR_STATUS:-0}"; }
                 self.assertNotIn('URL:', result.stdout)
                 self.assertFalse(arguments)
 
+    def test_ipv6_listener_requires_an_explicit_server_setting(self):
+        self.assertEqual(self.shell("serverIPv6Listen 80").stdout, '')
+        (self.root/'etc/mygwd').mkdir()
+        (self.root/'etc/mygwd/ipv6-listen').touch()
+        result = self.shell('serverIPv6Listen 80; serverIPv6Listen "8443 ssl http2 fastopen=128 reuseport"')
+        self.assertIn('listen [::]:80 ipv6only=on;', result.stdout)
+        self.assertIn('listen [::]:8443 ssl http2 fastopen=128 reuseport ipv6only=on;', result.stdout)
+
     def test_missing_or_unfinished_nginx_config_cannot_generate_a_node(self):
         configuration, _ = self.node_fixture()
         for content in (None, 'server { listen 443 ssl; server_name node.example.com;',
@@ -411,12 +419,14 @@ makeSSL_D
         self.root.chmod(0o755)
         ssl_directory = self.root/'www/ssl'
         ssl_directory.mkdir(parents=True)
+        (self.root/'etc/mygwd').mkdir()
+        (self.root/'etc/mygwd/ipv6-listen').touch()
         web = self.root/'www/html'
         web.mkdir()
         (web/'index.html').write_text('mygwd HTTPS fixture')
         (self.root/'etc/nginx/conf.d').mkdir(parents=True)
         subprocess.run(['openssl', 'req', '-x509', '-nodes', '-newkey', 'rsa:2048', '-days', '1',
-            '-subj', '/CN=example.test', '-addext', 'subjectAltName=DNS:example.test,IP:127.0.0.1',
+            '-subj', '/CN=example.test', '-addext', 'subjectAltName=DNS:example.test,IP:127.0.0.1,IP:::1',
             '-keyout', str(ssl_directory/'de_GWD.key'), '-out', str(ssl_directory/'de_GWD.cer')],
             check=True, capture_output=True)
         with socket.socket() as listener:
@@ -447,6 +457,9 @@ nginxWebConf && readServerEndpoint && printf 'ENDPOINT=%s:%s\\n' "$domain" "$por
                     except urllib.error.URLError:
                         if attempt == 29: raise
                         time.sleep(.1)
+                with opener.open(f'https://[::1]:{port}/', timeout=2) as response:
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual(response.read(), b'mygwd HTTPS fixture')
                 with self.assertRaises(urllib.error.HTTPError) as denied:
                     opener.open(f'https://127.0.0.1:{port}/admin/', timeout=2)
                 self.assertEqual(denied.exception.code, 404)

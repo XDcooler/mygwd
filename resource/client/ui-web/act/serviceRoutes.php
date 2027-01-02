@@ -16,6 +16,9 @@ $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 if ($method === 'GET') {
     $command = ['sudo', '-n', '/opt/de_GWD/ui-serviceRoutes', 'status'];
     $input = null;
+    // Read before releasing the session so the dashboard's status request
+    // cannot race this call for the broker's exclusive management lock.
+    $udpActive = gwdReadAction('rawcheckUDP') === 'success';
 } elseif ($method === 'POST') {
     $token = $_SERVER['HTTP_X_GWD_CSRF'] ?? '';
     if (!is_string($token) || !hash_equals($_SESSION['service_csrf'], $token)) {
@@ -68,5 +71,6 @@ if ($code !== 0 || !is_array($data)) {
 }
 if ($method === 'GET') {
     $data['csrf'] = $csrf;
+    $data['udpEnabled'] = $udpActive;
 }
 serviceReply(200, $data);

@@ -12,7 +12,7 @@
     <a class="route-brand" href="index.php"><span class="brand-moon">☾</span> 寒月 <small>网络控制台</small></a>
     <nav aria-label="主导航">
       <a href="index.php">概览</a><a href="routing.php" aria-current="page">服务分流 <span>26</span></a>
-      <a href="nodeMAN.php">节点管理</a><a href="listBW.php">黑白名单</a>
+      <a href="ipv6.php">IPv6 调试</a><a href="nodeMAN.php">节点管理</a><a href="listBW.php">黑白名单</a>
       <a href="forward.php">中转</a><a href="ddns.php">DDNS 与 WireGuard</a>
       <a href="app.php">应用</a><a href="update.php">系统维护</a>
     </nav>
@@ -40,7 +40,7 @@
       <p id="route-empty" class="route-empty" hidden>没有找到匹配的服务，试试其他名称。</p>
     </section>
     <section class="route-guide"><h2>游戏主机怎么设置？</h2>
-      <p>给主机保留固定 IPv4 地址，将其网关和 DNS 指向本机。在对应平台卡片中填写主机 IP 并选择出口，即可为该主机的公网流量设置策略；留空则只按平台域名匹配。主机访问局域网仍保持直连。</p>
+      <p>给主机保留固定 IPv4 地址。开启 IPv6 代理后，可另填固定 IPv6 地址，每行一个。两种协议的网关和 DNS 都应指向本机。在对应平台卡片中填写主机 IP 并选择出口，即可为该主机的公网流量设置策略；留空则只按平台域名匹配。主机访问局域网仍保持直连。</p>
       <p>游戏 UDP 需要在概览中开启。节点的地区、UDP 支持和上游 NAT 会影响实际体验；选择节点后需在主机上检查联网与 NAT 类型。</p>
     </section>
     <footer class="route-savebar"><div><strong id="route-save-state">配置未更改</strong><span id="route-applied-time">加载中…</span></div>

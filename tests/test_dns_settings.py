@@ -95,6 +95,16 @@ class DNSSettingsTests(unittest.TestCase):
                 broker.perform('updateSave', {'updateCMD': value}, copy.deepcopy(self.config))
             download.assert_not_called()
 
+    def test_domestic_mixed_dns_only_changes_domestic_list(self):
+        self.save_dns(params=dict(self.params, dnsChina='223.5.5.5\n2400:3200::1 [2400:3200:baba::1]:53 223.5.5.5'))
+        self.assertEqual(json.loads(self.file.read_text())['dns']['china'],
+                         '223.5.5.5 2400:3200::1 [2400:3200:baba::1]:53')
+        for address in ['[2400:3200::1]:0','[2400:3200::1]:65536','fe80::1%en0','::1','::','ff02::1','2400::1::2']:
+            with self.assertRaises(broker.Rejected):
+                self.save_dns(params=dict(self.params, dnsChina=address))
+        with self.assertRaises(broker.Rejected):
+            self.save_dns(params=dict(self.params, DoH1='2400:3200::1/dq'))
+
     def test_invalid_doh_is_rejected_before_disk_or_services_change(self):
         params = dict(self.params, DoH1='https://node.example/dq')
         before = self.file.read_bytes()
@@ -132,6 +142,14 @@ exit 0
     def run_helper(self, **env):
         return subprocess.run(['bash', str(self.script)], capture_output=True, text=True, timeout=15,
                               env=dict(os.environ, PATH=str(self.bin)+os.pathsep+os.environ['PATH'], EVENTS=str(self.events), **env))
+
+    def test_mixed_v6_upstreams_preserve_brackets_and_port(self):
+        config = json.loads(self.config.read_text())
+        config['dns']['china']='223.5.5.5 2400:3200::1 [2400:3200:baba::1]:53'
+        self.config.write_text(json.dumps(config))
+        self.assertEqual(self.run_helper().returncode, 0)
+        data=(self.smart/'smartdns.conf').read_text()
+        self.assertIn('server 2400:3200::1\nserver [2400:3200:baba::1]:53\n',data)
 
     def test_same_ip_with_changed_port_restarts_smartdns(self):
         result = self.run_helper(); self.assertEqual(result.returncode, 0, result.stderr)

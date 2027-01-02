@@ -177,7 +177,7 @@ class NodeSwitchTests(unittest.TestCase):
         commands = []
         def run(argv, **kwargs):
             commands.append(argv)
-            return subprocess.CompletedProcess(argv, 0, stdout=b'LISTEN')
+            return subprocess.CompletedProcess(argv, 0, stdout=b'LISTEN 0 4096 127.0.0.1:9896 0.0.0.0:*')
         with patch.object(routing.subprocess, 'run', side_effect=run):
             self.assertTrue(routing.proxy_ready(self.config))
         self.assertTrue(any('-lnt' in cmd for cmd in commands))

@@ -71,6 +71,22 @@ def address(value):
     return value
 
 
+def domestic_dns(value):
+    # Only the plain SmartDNS upstream list accepts IPv6 literals. Other
+    # endpoints still use the existing hostname:port parser.
+    if ':' not in value or (value.count(':') == 1 and not value.startswith('[')):
+        return address(value)
+    match = re.fullmatch(r'\[([a-fA-F0-9:.]+)\](?::([0-9]{1,5}))?|([a-fA-F0-9:.]+)', value)
+    check(match is not None, 'Invalid IPv6 DNS address')
+    try:
+        ip = ipaddress.IPv6Address(match[1] or match[3])
+    except ValueError:
+        raise Rejected('Invalid IPv6 DNS address') from None
+    check(not (ip.is_unspecified or ip.is_loopback or ip.is_multicast or ip.is_link_local or ip.ipv4_mapped),
+          'Use a routable IPv6 DNS address')
+    return f'[{ip}]:{port(match[2])}' if match[2] else str(ip)
+
+
 def ipv4(value):
     check(isinstance(value, str))
     return str(ipaddress.IPv4Address(value))
@@ -328,6 +344,12 @@ def perform(action, p, config):
         return update_status()
     if action == 'snapshot':
         return config
+    if action == 'ipv6':
+        operation = p.get('mode')
+        check(set(p) == {'mode'} and operation in ('status','check','on','off'))
+        return json.loads(run(['/usr/bin/python3', str(ROOT/'ipv6-health.py'), operation], timeout=150))
+    if action in ('proxyStatus','proxyStop','proxyRestart'):
+        return json.loads(helper(action))
     if action == 'runtime':
         paths = {'vtrui':ROOT/'vtrui/config.json','v2dns':ROOT/'v2dns/config.json',
                  'RproxyS':ROOT/'RproxyS/config.json','RproxyC':ROOT/'RproxyC/config.json'}
@@ -484,7 +506,7 @@ def perform(action, p, config):
         put('v2nodeDIV.nodeCU.rules', rules)
         commands = [('NodeCUrules','r')]
     elif action == 'NodeDTswitchIP':
-        rules = [str(ipaddress.IPv4Network(v, strict=False)) for line in lines(p.get('divertIP')) for v in line.split()]
+        rules = [str(ipaddress.ip_network(v, strict=False)) for line in lines(p.get('divertIP')) for v in line.split()]
         put('v2nodeDIV.nodeDT.ip', rules)
         commands = [('NodeDTip','r')]
     elif action in ('block53on','block53off'):
@@ -509,10 +531,8 @@ def perform(action, p, config):
         xdns = p.get('xDNSc','')
         if xdns:
             address(xdns)
-        china = lines(p.get('dnsChina',''))
-        for value in china:
-            for item in value.split():
-                address(item)
+        china = list(dict.fromkeys(domestic_dns(item) for line in lines(p.get('dnsChina',''))
+                                   for item in line.split()))
         hosts = {}
         for line in lines(p.get('hostsCustomize','')):
             items = line.split()
@@ -527,7 +547,7 @@ def perform(action, p, config):
         for name in ('listB','listW','listBlan','listWlan'):
             values = [host(v) for v in lines(p.get(name,''))] if name in ('listB','listW') else [text(v,2048) for v in lines(p.get(name,''))]
             if name in ('listBlan','listWlan'):
-                values = [str(ipaddress.IPv4Network(v,strict=False)) for v in values]
+                values = [str(ipaddress.ip_network(v,strict=False)) for v in values]
             put(name, dict.fromkeys(values, '') if name in ('listB','listW') else values)
         commands = [('DNSsplit',)]
     elif action in ('onDDNS3322','onDDNScf','genCER'):
@@ -626,7 +646,7 @@ def perform(action, p, config):
         validate_config(config)
         commands = [(action,)]
     else:
-        fixed = {'proxyStop':('proxyStop',), 'proxyRestart':('proxyRestart',), 'clearDNS':('DNSclear',),
+        fixed = {'clearDNS':('DNSclear',),
                  'offDDNS3322':('ddns3322off',), 'offDDNScf':('ddnsCFoff',), 'WGgenSkey':('WGgenSkey',),
                  'onAPPLE':('onAPPLE','r'), 'offAPPLE':('offAPPLE','r'),
                  'onUDP':('onUDP','r'), 'offUDP':('offUDP','r'), 'NodeOne':('NodeOne','f','r')}
@@ -641,6 +661,10 @@ def perform(action, p, config):
         run(['/usr/bin/systemctl','restart','v2dns'])
     if action == 'saveDNS':
         run(['/usr/bin/systemctl','restart','pihole-FTL'])
+    if action == 'saveListBW' and config['address'].get('ipv6Proxy') == 'on':
+        run(['/usr/bin/python3', str(ROOT/'ui-ipv6'), 'render'])
+        run(['/usr/bin/systemctl','restart','vtrui'])
+        run(['/usr/bin/systemctl','try-restart','iptables-proxy'])
     if action in ('NodeCUswitch','NodeDTswitch','NodeNFswitch'):
         applied = json.loads(CONFIG.read_text())
         output = helper('checkNode'+action[4:6]) if applied.get('v2nodeDIV',{}).get('node'+action[4:6],{}).get('display')=='on' else ''
@@ -680,7 +704,7 @@ def main():
             protect_configs()
         if action!='downloadBackup':
             print(json.dumps({'ok':True,'result':result},ensure_ascii=False))
-        if action!='snapshot':
+        if action not in ('snapshot','proxyStatus'):
             syslog.syslog(syslog.LOG_INFO,json.dumps({'component':'panel','action':action,'exit':0}))
 
 

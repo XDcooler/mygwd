@@ -1,5 +1,6 @@
 <?php
 require_once __DIR__ . '/_bootstrap.php';
+session_write_close();
 function onlineStatus(){
     $status = array("OFFLINE", "ONLINE");
     $handle = fsockopen("www.baidu.com",443,$errno,$errstr,2);

@@ -10,8 +10,15 @@ on:
       - resource/client/**
       - tests/test_update_sources.py
       - tests/test_xanmod_install.py
+      - tests/test_rule_updates.py
+      - resource/rules/**
+      - tests/test_ipv6_proxy.py
+      - tests/test_ipv6_health.py
+      - tests/test_ipv6_ui.js
       - tests/test_apple_direct.py
       - tests/test_apple_direct_ui.js
+      - tests/test_proxy_control.py
+      - tests/test_proxy_switch_ui.js
       - .github/workflows/update-sources.yml
   pull_request:
     paths:
@@ -21,8 +28,15 @@ on:
       - resource/client/**
       - tests/test_update_sources.py
       - tests/test_xanmod_install.py
+      - tests/test_rule_updates.py
+      - resource/rules/**
+      - tests/test_ipv6_proxy.py
+      - tests/test_ipv6_health.py
+      - tests/test_ipv6_ui.js
       - tests/test_apple_direct.py
       - tests/test_apple_direct_ui.js
+      - tests/test_proxy_control.py
+      - tests/test_proxy_switch_ui.js
       - .github/workflows/update-sources.yml
   workflow_dispatch:
 
@@ -45,8 +59,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          bash -n client server
+          bash -n client
+          bash -n server
+          python3 -B tests/test_rule_updates.py
+          python3 -B tests/test_ipv6_proxy.py
+          python3 -B tests/test_ipv6_health.py
+          node tests/test_ipv6_ui.js
           python3 -B tests/test_update_sources.py
           python3 -B tests/test_xanmod_install.py
           python3 -B tests/test_apple_direct.py
           node tests/test_apple_direct_ui.js
+          python3 -B tests/test_proxy_control.py
+          node tests/test_proxy_switch_ui.js

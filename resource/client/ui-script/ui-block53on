@@ -5,10 +5,12 @@ exec 8>"$root/.proxy-config.lock"
 flock -x 8
 mode=tcp
 [[ $(jq -r '.address.udp // "off"' "$root/0conf") != on ]] || mode=tcpudp
-"$root/ui-proxyRules" check "$mode"
+if systemctl is-active --quiet iptables-proxy; then
+    "$root/ui-proxyRules" check "$mode"
+fi
 config=$(mktemp "$root/.block53-config.XXXXXX")
 trap 'rm -f "$config"' EXIT
 jq '.FORWARD.block53="on"' "$root/0conf" >"$config"
 chmod --reference="$root/0conf" "$config"
 mv -f "$config" "$root/0conf"
-systemctl restart iptables-proxy
+systemctl try-restart iptables-proxy

@@ -50,3 +50,4 @@ if [[ $(jq -r '.address.udp' /opt/de_GWD/0conf 2>/dev/null) == "on" ]]; then
 else
 	/opt/de_GWD/ui-offUDP r
 fi
+/opt/de_GWD/ui-ipv6 dns

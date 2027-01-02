@@ -1081,6 +1081,11 @@ fi
 
 jq --argjson OBdefault "$OBdefault" '.outbounds[0]=$OBdefault' /opt/de_GWD/vtrui/config.json | sponge /opt/de_GWD/vtrui/config.json
 
+# On updates, the previous IPv6 helpers remain installed until installWebUI.
+if [[ -f /opt/de_GWD/0conf && $(jq -r '.address.ipv6Proxy' /opt/de_GWD/0conf) == on ]]; then
+    /opt/de_GWD/ui-ipv6 render || return 1
+fi
+
 rm -rf /lib/systemd/system/v2dns.service
 cat << EOF >/etc/systemd/system/v2dns.service
 [Unit]
@@ -1369,7 +1374,7 @@ installDep(){
 configureDebianSources || return 1
 local phpChildren=8
 if [[ $(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo) -le 1500 ]]; then phpChildren=3; fi
-apt-get update && apt-get install -y php8.4-fpm php8.4-cli php8.4-gd screen zip || return 1
+apt-get update && apt-get install -y php8.4-fpm php8.4-cli php8.4-gd screen zip nftables || return 1
 # Use Debian's vendor systemd unit and a bounded on-demand pool for small NAS VMs.
 cat << 'PHPINI' >/etc/php/8.4/fpm/conf.d/99-de-gwd.ini
 upload_max_filesize=32M
@@ -1684,7 +1689,7 @@ cd ~
 copyOrDownloadAsset "resource/client/Archive.zip" /tmp/client.zip || return 1
 
 unzip -tq /tmp/client.zip >/dev/null 2>&1 || { red "Invalid client archive"; return 1; }
-for archiveMember in ui-web/index.php ui-web/act/_bootstrap.php ui-script/ui-proxyRules; do
+for archiveMember in ui-web/index.php ui-web/act/_bootstrap.php ui-script/ui-proxyRules ui-script/ui-ipv6 ui-script/ipv6-health.py ui-script/service-routing.py; do
     unzip -Z1 /tmp/client.zip | grep -qxF "$archiveMember" || { red "Incomplete client archive"; return 1; }
 done
 rm -rf /tmp/ui-script
@@ -1918,7 +1923,11 @@ else
   /opt/de_GWD/ui-offUDP || return 1
 fi
 restartProxyRules || return 1
+if [[ $(jq -r '.address.ipv6Proxy' /opt/de_GWD/0conf) == on ]]; then
+    /opt/de_GWD/ui-ipv6 dns || return 1
+fi
 waitForClientDNS || return 1
+install -o root -g root -m 0644 /opt/de_GWD/ipv6-health.cron /etc/cron.d/mygwd-ipv6 || return 1
 /opt/de_GWD/ui_am4 || return 1
 
 if [[ $(jq -r '.FORWARD.block53' /opt/de_GWD/0conf 2>/dev/null) == "on" ]]; then
@@ -2318,6 +2327,12 @@ blue "Current tcp congestion control: $(sysctl net.ipv4.tcp_congestion_control 2
 }
 
 case "${1:-}" in
+    --ipv6)
+        [[ -x /opt/de_GWD/ui-ipv6 ]] || { red "Update the client first."; exit 1; }
+        case ${2:-status} in
+            on|off|status) exec /opt/de_GWD/ui-ipv6 "${2:-status}";;
+            *) red "Usage: bash client --ipv6 on|off|status"; exit 2;;
+        esac;;
     --update) updateGWD --worker; exit $?;;
     --web-update)
         startDetachedUpdate || exit 1

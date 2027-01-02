@@ -1,0 +1,42 @@
+'use strict';
+const fs = require('node:fs');
+const vm = require('node:vm');
+const assert = require('node:assert/strict');
+const web = __dirname + '/../resource/client/ui-web/';
+const nodes = {}, calls = [];
+const el = id => nodes[id] ||= {dataset:{}, setAttribute(k,v) { this[k] = v; }, addEventListener(k,f) { this[k] = f; }};
+const active = {enabled:true,proxy:true,aaaa:true,listeners:true,rules:true,interface:'ens1',node:'test.example',geoip:{source:'fixture',count:380,synced:true},
+  checked:Date.now()/1000,ipv6:'2606:4700::1',ipv4:'1.2.3.4',mode:'dual'};
+const answers = [active, {...active,mode:'fallback',ipv6:null,aaaa:false}, {...active,enabled:false,aaaa:false,rules:false,listeners:false},active,null];
+const fetch = async (url,opts) => {
+  assert.equal(url,'act/ipv6.php');
+  assert.equal(opts.headers['X-GWD-CSRF'],'token');
+  assert.equal(opts.method,'POST');
+  calls.push(opts.body.get('mode'));
+  const data = answers.shift();
+  return {ok:!!data,json:async()=>data};
+};
+const context = {document:{getElementById:el,querySelector:()=>({content:'token'})},window:{confirm:()=>true},fetch,URLSearchParams};
+const tick = () => new Promise(resolve=>setImmediate(resolve));
+(async () => {
+  vm.runInNewContext(fs.readFileSync(web+'js/ipv6.js','utf8'),context);
+  await tick();
+  assert.equal(el('toggle')['aria-checked'],'true');
+  assert.match(el('geo-status').textContent,/380 条前缀.*一致/);
+  el('probe').click(); el('probe').click();
+  await tick();
+  assert.match(el('summary').textContent,/回退/);
+  assert.match(el('notice').textContent,/纯 IPv6/);
+  el('toggle').click();
+  await tick();
+  assert.equal(el('toggle')['aria-checked'],'false');
+  el('toggle').click();
+  await tick();
+  assert.equal(el('toggle')['aria-checked'],'true');
+  el('probe').click();
+  await tick();
+  assert.equal(el('toggle').disabled,true);
+  assert.equal(el('probe').disabled,false);
+  assert.deepEqual(calls,['status','check','off','on','check']);
+  console.log('IPv6 panel tests passed');
+})().catch(error=>{console.error(error);process.exitCode=1;});

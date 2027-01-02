@@ -4,6 +4,7 @@ FWD0uuid=$(jq -r '.FORWARD.FWD0.uuid[].FWD0uuid' /opt/de_GWD/0conf 2>/dev/null |
 
 XTLSin=`cat << EOF
     {
+      "tag": "gwd-forward",
       "port": $FWD0port,
       "protocol": "vless",
       "settings":{
@@ -31,11 +32,11 @@ XTLSin=`cat << EOF
     }
 EOF
 `
-jq --argjson XTLSin "$XTLSin" '.inbounds[1]=$XTLSin' /opt/de_GWD/vtrui/config.json | sponge /opt/de_GWD/vtrui/config.json
+jq --argjson XTLSin "$XTLSin" 'del(.inbounds[] | select((.tag == "gwd-forward" or (.tag == null and .protocol == "vless" and .streamSettings.security == "xtls")))) | .inbounds+=[$XTLSin]' /opt/de_GWD/vtrui/config.json | sponge /opt/de_GWD/vtrui/config.json
 
 for uuid in $FWD0uuid; do
 uuidStr='{"id":"'$uuid'","flow":"xtls-rprx-direct","level":0}'
-jq --argjson uuidStr1 "$uuidStr" '.inbounds[1].settings.clients+=[$uuidStr1]' /opt/de_GWD/vtrui/config.json | sponge /opt/de_GWD/vtrui/config.json
+jq --argjson uuidStr1 "$uuidStr" '(.inbounds[] | select(.tag=="gwd-forward") | .settings.clients)+=[$uuidStr1]' /opt/de_GWD/vtrui/config.json | sponge /opt/de_GWD/vtrui/config.json
 done
 chown root:www-data /opt/de_GWD/vtrui/config.json || exit 1
 chmod 640 /opt/de_GWD/vtrui/config.json || exit 1

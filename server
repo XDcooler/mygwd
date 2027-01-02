@@ -963,6 +963,12 @@ chmod 640 /var/www/ssl/*.key
 
 
 
+# Only enable a public IPv6 listener when explicitly provisioned by the operator.
+serverIPv6Listen(){
+    [[ -f /etc/mygwd/ipv6-listen ]] || return 0
+    printf '  listen [::]:%s ipv6only=on;\n' "$1"
+}
+
 makeSSL_W(){
 crontab -l 2>/dev/null >/tmp/now.cron
 sed -i '/acme.sh/d' /tmp/now.cron
@@ -976,6 +982,7 @@ cat << EOF >/etc/nginx/conf.d/default.conf
 #SERVER_BASE_START
 server {
     listen      80;
+$(serverIPv6Listen 80)
     server_name $domain;
     root        /var/www/html;
     index       index.php index.html index.htm;
@@ -1030,6 +1037,7 @@ if [[ $port = "443" ]]; then
 cat << EOF >/etc/nginx/conf.d/80.conf
 server {
   listen 80;
+$(serverIPv6Listen 80)
   server_name $domain;
   return 301 https://\$server_name\$request_uri;
 }
@@ -1059,6 +1067,7 @@ cat << EOF >/etc/nginx/conf.d/default.conf
 #SERVER_BASE_START
 server {
   listen $port ssl http2 fastopen=128 reuseport;
+$(serverIPv6Listen "$port ssl http2 fastopen=128 reuseport")
   server_name $domain;
   root /var/www/html;
   index index.php index.html index.htm;

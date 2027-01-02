@@ -144,6 +144,10 @@ if [[ -x /opt/de_GWD/ui-serviceRoutes && $(jq -r 'has("serviceRouting")' /opt/de
   /opt/de_GWD/ui-serviceRoutes reapply --no-restart || exit 1
 fi
 
+if [[ $(jq -r '.address.ipv6Proxy' /opt/de_GWD/0conf) == on ]]; then
+  /opt/de_GWD/ui-ipv6 render || exit 1
+fi
+
 if [[ $2 == "r" ]]; then
   systemctl restart vtrui >/dev/null
 fi

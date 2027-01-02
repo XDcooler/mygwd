@@ -6,6 +6,7 @@
 | --- | --- | --- |
 | `geoip.dat` | [Loyalsoldier/v2ray-rules-dat](https://github.com/Loyalsoldier/v2ray-rules-dat) 的 release 分支 | 260 个分类，包含中国、私有地址及 IPv4/IPv6 数据 |
 | `geosite.dat` | 同上 | 1,552 个分类，保留项目需要的 cn、private、apple、apple-cn、netflix 与 category-ads-all |
+| 中国 IPv6 路由 | 同一份 `geoip.dat` 中的 CN 分类 | 3,483 个去重后的 IPv6 前缀，运行时由 nftables 合并相邻区间 |
 | 中国 IPv4 路由 | [misakaio/chnroutes2](https://github.com/misakaio/chnroutes2) | 3,879 条有效 CIDR，替换旧 jacyl4/chnroute 来源 |
 | 全球广告域名 | [StevenBlack/hosts](https://github.com/StevenBlack/hosts) 基础列表 | 73,633 个域名，不增加其成人内容等可选扩展 |
 | 中文广告域名 | [anti-AD](https://github.com/privacy-protection-tools/anti-AD) 域名列表 | 110,164 个域名 |
@@ -21,9 +22,9 @@
 python3 scripts/update-rule-data.py
 ```
 
-此命令优先通过 [GitHub HTTPS 提交 API](https://docs.github.com/en/rest/commits/commits#get-a-commit) 解析各上游分支的完整提交号，API 不可用时回退到 Git，通过 HTTPS 获取同一提交的数据与 GeoIP/GeoSite 校验和，校验 protobuf 分类、IPv4 CIDR 及广告域名格式，然后更新 `resource/rules`。它还同步 amd64、arm64 归档中的 GeoIP/GeoSite 数据，并重建客户端归档；核心二进制保持不变。
+此命令优先通过 [GitHub HTTPS 提交 API](https://docs.github.com/en/rest/commits/commits#get-a-commit) 解析各上游分支的完整提交号，API 不可用时回退到 Git，通过 HTTPS 获取同一提交的数据与 GeoIP/GeoSite 校验和，校验 protobuf 分类、中国 IPv6 前缀、IPv4 CIDR 及广告域名格式，然后更新 `resource/rules`。它还同步 amd64、arm64 归档中的 GeoIP/GeoSite 数据，并重建客户端归档；核心二进制保持不变。
 
-下载、校验或数据格式失败时，不替换之前的数据。更新目录有互斥锁，防止并行刷新相互覆盖。文件采用同目录临时文件及原子替换；清单最后写入。`--routes-only` 只刷新路由，保留其他数据；相应清单记录该次刷新的内容。
+下载、校验或数据格式失败时，不替换之前的数据。更新目录有互斥锁，防止并行刷新相互覆盖。文件采用同目录临时文件及原子替换；清单最后写入。`--routes-only` 只刷新 IPv4 路由。已有完整清单时会保留 GeoIP 来源、文件摘要和原始更新时间。
 
 ## 已安装机器上的刷新
 
@@ -46,6 +47,15 @@ Pi-hole 5/6 使用 `gravity.db` 的 adlist 表；旧版或首次安装使用 `ad
 ```bash
 bash resource/client/ui-script/ui-updateRules --directory /tmp/de-gwd-rules --data-only
 ```
+
+## 双栈规则维护
+
+双栈与 IPv4 共用每天 04:00 的更新任务。手动更新请在「服务分流」选择「立即更新」。两种方式都使用同一个程序和部署锁。调试页「中国 IPv6 地址库」显示当前快照的来源、提交号、时间、前缀数量和防火墙核对结果。仓库快照与网关实际下载的版本可能不同。
+
+1. 下载后检查 GeoIP 文件摘要以及 CN 分类下的 IPv6 数据。拒绝空集合、无效前缀、非公网单播地址和异常宽泛的网段。
+2. 正在运行双栈代理时，先用候选库生成规则并执行 `nft -c`。应用后，核对回环监听、策略路由和内核地址集合。相邻前缀可能会合并，比较时按覆盖范围核对。
+3. 核对成功后重新计算固定分流节点的 AAAA 回退域名。应用异常时恢复原有文件、SmartDNS 配置和检测缓存，尝试重启先前的服务并再次核对。代理关闭期间不自动启动它。
+4. 规则更新不会更改终端的 IPv6 路由。上游改发新前缀时，需另行检查终端和网关地址。节点连通性检测每 5 分钟运行一次，与规则下载分开。
 
 ## 验证与边界
 

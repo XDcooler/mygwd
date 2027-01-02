@@ -8,7 +8,9 @@ mode=tcp
 [[ -x $root/ui-proxyRules ]] || { echo 'Install ui-proxyRules before changing UDP mode.' >&2; exit 1; }
 exec 8>"$root/.proxy-config.lock"
 flock -x 8
-if [[ ${2:-} == r ]]; then
+apply=false
+if [[ ${2:-} == r ]] && systemctl is-active --quiet iptables-proxy; then
+    apply=true
     "$root/ui-proxyRules" check "$mode"
 fi
 config=$(mktemp "$root/.udp-config.XXXXXX")
@@ -28,7 +30,7 @@ printf '#!/bin/bash\nexec %q up %s\n' "$root/ui-proxyRules" "$mode" >"$wrapper"
 chmod 755 "$wrapper"
 mv -f "$config" "$root/0conf"
 mv -f "$wrapper" "$root/iptables-proxy-up"
-if [[ ${2:-} == r ]] && ! systemctl restart iptables-proxy; then
+if $apply && ! systemctl try-restart iptables-proxy; then
     mv -f "$old_config" "$root/0conf"
     if [[ $had_wrapper == true ]]; then
         mv -f "$old_wrapper" "$root/iptables-proxy-up"

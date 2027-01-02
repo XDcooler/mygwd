@@ -17,10 +17,11 @@ interface=routes[0]['dev']
 if re.fullmatch(r'[A-Za-z0-9_.:-]+',interface) is None:
     raise SystemExit('Invalid interface name')
 if subprocess.run(['systemctl','is-active','--quiet','systemd-networkd']).returncode==0:
+    ra='yes' if config.get('ipv6Proxy')=='on' else 'no'
     folder=Path('/etc/systemd/network')
     folder.mkdir(parents=True,exist_ok=True)
     (folder/'05-de-gwd-client.network').write_text(
-        f'[Match]\nName={interface}\n[Network]\nDHCP=no\nAddress={local}/24\nGateway={gateway}\nDNS=127.0.0.1\nIPv6AcceptRA=no\n')
+        f'[Match]\nName={interface}\n[Network]\nDHCP=no\nAddress={local}/24\nGateway={gateway}\nDNS=127.0.0.1\nIPv6AcceptRA={ra}\n[IPv6AcceptRA]\nUseDNS=no\nUseDomains=no\n')
 else:
     Path('/etc/network/interfaces').write_text(
         f'source /etc/network/interfaces.d/*\nauto lo\niface lo inet loopback\nauto {interface}\niface {interface} inet static\naddress {local}\nnetmask 255.255.255.0\ngateway {gateway}\n')

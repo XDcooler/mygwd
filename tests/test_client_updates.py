@@ -161,6 +161,7 @@ restartProxyRules
             helper.chmod(0o755)
         script = '''
 nginx() { echo php8.4-fpm.sock; }
+install() { echo "install $*" >>"$EVENTS"; }
 systemctl() { echo "systemctl $*" >>"$EVENTS"; }
 service() { echo "service $*" >>"$EVENTS"; }
 ss() { echo LISTEN; }
@@ -173,6 +174,7 @@ postInstall
         events = self.events.read_text().splitlines()
         self.assertLess(events.index('systemctl restart vtrui'), events.index('systemctl restart iptables-proxy'))
         self.assertLess(events.index('systemctl restart iptables-proxy'), events.index('ui_am4'))
+        self.assertTrue(any('ipv6-health.cron' in event for event in events))
         self.events.write_text('')
         result = self.shell(script, FAIL_HELPER='ui-NodeOne')
         self.assertNotEqual(result.returncode, 0)

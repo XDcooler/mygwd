@@ -51,7 +51,9 @@
 
 <?php $checkVtrui = gwdReadAction('unitvtrui'); ?>
 <?php $vtruiConf = json_decode(gwdRuntime('vtrui')); ?>
-<?php $checkFWD0 = empty($vtruiConf->inbounds[1]); ?>
+<?php $checkFWD0 = !array_filter($vtruiConf->inbounds ?? [], static fn($entry) =>
+    ($entry->tag ?? '') === 'gwd-forward' || (!isset($entry->tag) && ($entry->protocol ?? '') === 'vless' &&
+    ($entry->streamSettings->security ?? '') === 'xtls')); ?>
 
 <?php $checkVtrui1 = gwdReadAction('unitvtrui1'); ?>
 <?php $checkFWD1OB = explode("\n", gwdReadAction('rawcheckFWD1')); ?>
